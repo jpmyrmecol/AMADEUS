@@ -7,6 +7,7 @@ import csv
 import os
 import re
 import shutil
+import stat
 import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass
@@ -254,6 +255,39 @@ def is_refine_workspace_name(name: str) -> bool:
     return name == "refine" or name.startswith("refine_add") or name == "_iterative_refine_tmp"
 
 
+def _clear_readonly_and_retry(func, path, _exc) -> None:
+    """shutil.rmtree error handler: drop the read-only bit and retry once."""
+    os.chmod(path, stat.S_IWRITE)
+    func(path)
+
+
+def remove_path_if_possible(path: str) -> None:
+    """Delete a file or folder; if Windows refuses, warn and leave it in place.
+
+    A folder open in Explorer or being synced by OneDrive cannot be deleted
+    (WinError 5). That is not worth aborting the whole run for, so keep going.
+    """
+    try:
+        if os.path.isdir(path):
+            if sys.version_info >= (3, 12):
+                shutil.rmtree(path, onexc=_clear_readonly_and_retry)
+            else:
+                shutil.rmtree(path, onerror=lambda f, p, e: _clear_readonly_and_retry(f, p, e[1]))
+        else:
+            try:
+                os.remove(path)
+            except PermissionError:
+                os.chmod(path, stat.S_IWRITE)
+                os.remove(path)
+    except FileNotFoundError:
+        pass
+    except OSError as err:
+        print(
+            f"[WARN] Could not delete {path} ({err}); leaving it in place. "
+            "It may be open in Explorer or an image viewer, or being synced by OneDrive."
+        )
+
+
 def reset_without_crossing_output_dir(without_crossing_dir: str, progress: Progress) -> None:
     if not os.path.isdir(without_crossing_dir):
         os.makedirs(without_crossing_dir, exist_ok=True)
@@ -261,10 +295,7 @@ def reset_without_crossing_output_dir(without_crossing_dir: str, progress: Progr
     names = [name for name in os.listdir(without_crossing_dir) if not is_refine_workspace_name(name)]
     for name in progress.bar(names, desc="Reset output dir"):
         path = os.path.join(without_crossing_dir, name)
-        if os.path.isdir(path):
-            shutil.rmtree(path)
-        else:
-            os.remove(path)
+        remove_path_if_possible(path)
 
 
 def backup_without_crossing_to_refine_original(
